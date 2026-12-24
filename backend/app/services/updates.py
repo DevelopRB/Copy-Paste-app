@@ -89,9 +89,22 @@ def download_installer(url: str) -> Path:
 
 
 def launch_installer(path: Path) -> None:
-    subprocess.Popen([str(path), "--silent"], close_fds=True)
+    creation = 0
+    if os.name == "nt":
+        creation = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([str(path), "--silent"], close_fds=True, creationflags=creation)
     if os.environ.get("FILETRACK_PACKAGED") == "1":
-        threading.Timer(1.5, lambda: os._exit(0)).start()
+        threading.Timer(1.5, _stop_for_update).start()
+
+
+def _stop_for_update() -> None:
+    subprocess.run(
+        ["taskkill", "/IM", "FileTrack.exe", "/T", "/F"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    os._exit(0)
 
 
 def _setup_asset(assets: list) -> str:

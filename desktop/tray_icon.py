@@ -21,7 +21,12 @@ def run_tray() -> None:
     draw.rectangle((16, 8, 48, 20), fill="#134e4a")
 
     def open_app(icon, _item) -> None:
-        webbrowser.open("http://127.0.0.1:8000")
+        try:
+            import os
+
+            os.startfile("http://127.0.0.1:8000")
+        except Exception:
+            webbrowser.open("http://127.0.0.1:8000")
 
     def quit_app(icon, _item) -> None:
         icon.stop()

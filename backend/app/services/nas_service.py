@@ -85,10 +85,13 @@ def run_monitor(stop_event=None) -> None:
 
 def _configure_logging(home: Path) -> None:
     log_path = home / "nas-monitor.log"
+    handlers: list[logging.Handler] = [logging.FileHandler(log_path, encoding="utf-8")]
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
-        handlers=[logging.FileHandler(log_path, encoding="utf-8"), logging.StreamHandler()],
+        handlers=handlers,
     )
 
 

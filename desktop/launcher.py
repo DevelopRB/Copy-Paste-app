@@ -98,18 +98,37 @@ def start_server() -> None:
     try:
         uvicorn.run("app.main:app", host="127.0.0.1", port=8000, log_level="info")
     except Exception:
-        log_path.write_text(traceback.format_exc(), encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(traceback.format_exc())
 
 
-def wait_until_ready(timeout: float = 40.0) -> bool:
+def health_ok(timeout: float = 1.5) -> bool:
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=timeout) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+def wait_until_ready(timeout: float = 90.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", 8000), timeout=0.5):
-                return True
-        except OSError:
-            time.sleep(0.3)
+        if health_ok():
+            return True
+        time.sleep(0.3)
     return False
+
+
+def open_interface() -> None:
+    url = "http://127.0.0.1:8000"
+    try:
+        os.startfile(url)  # type: ignore[attr-defined]
+        return
+    except Exception:
+        pass
+    webbrowser.open(url)
 
 
 def notify_update() -> None:
@@ -160,16 +179,21 @@ def main() -> None:
     home = prepare_environment()
     log_path = home / "filetrack.log"
     try:
-        start_monitor()
         if not port_free(8000):
-            webbrowser.open("http://127.0.0.1:8000")
+            if health_ok() or wait_until_ready(timeout=20.0):
+                open_interface()
+                start_monitor()
+                return
+            _fail("Port 8000 is already in use, so File Tracking could not start.")
             return
         thread = threading.Thread(target=start_server, name="filetrack-server", daemon=True)
         thread.start()
         if not wait_until_ready():
             _fail("File Tracking could not start on port 8000.")
+            thread.join(timeout=1)
             return
-        webbrowser.open("http://127.0.0.1:8000")
+        start_monitor()
+        open_interface()
         threading.Thread(target=notify_update, name="filetrack-update", daemon=True).start()
         try:
             from tray_icon import run_tray
@@ -178,7 +202,8 @@ def main() -> None:
         except Exception:
             thread.join()
     except Exception as exc:
-        log_path.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{type(exc).__name__}: {exc}\n")
         _fail("File Tracking could not start. See filetrack.log in the FileTrack data folder.")
 
 
