@@ -134,11 +134,29 @@ class NasEvent(Base):
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     previous_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     detected_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    last_observed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     copy_completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     server_received_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    event_key: Mapped[str] = mapped_column(String(80), default="", index=True)
     event_source: Mapped[str] = mapped_column(String(32))
     monitoring_reliable: Mapped[bool] = mapped_column(Boolean, default=False)
     verification_status: Mapped[str] = mapped_column(String(32), default="reconstructed")
     host_name: Mapped[str] = mapped_column(String(200), default="")
     host_user: Mapped[str] = mapped_column(String(200), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
+
+
+class NasMonitorHealth(Base):
+    """One row describing the independent NAS monitor."""
+
+    __tablename__ = "nas_monitor_health"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    service_status: Mapped[str] = mapped_column(String(32), default="stopped")
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_db_write_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_reconciliation_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    pending_queue_count: Mapped[int] = mapped_column(Integer, default=0)
+    monitoring_mode: Mapped[str] = mapped_column(String(40), default="stopped")
+    process_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detail: Mapped[str] = mapped_column(Text, default="")

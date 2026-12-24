@@ -8,7 +8,8 @@ from app.models.entities import (
     TrackedFile,
     User,
 )
-from app.models.nas import NasAccessIssue, NasEvent, NasLocation, NasNode, NasPending, NasScanCheckpoint
+from app.models.attribution import AuditCheckpoint, AuditServer, Employee, EventAttribution, WindowsAuditEvent
+from app.models.nas import NasAccessIssue, NasEvent, NasLocation, NasMonitorHealth, NasNode, NasPending, NasScanCheckpoint
 
 __all__ = [
     "Base",
@@ -25,4 +26,10 @@ __all__ = [
     "NasNode",
     "NasPending",
     "NasScanCheckpoint",
+    "NasMonitorHealth",
+    "AuditCheckpoint",
+    "AuditServer",
+    "Employee",
+    "EventAttribution",
+    "WindowsAuditEvent",
 ]

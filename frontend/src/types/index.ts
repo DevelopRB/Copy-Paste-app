@@ -194,6 +194,29 @@ export interface NasSummary {
   inaccessible_folders: number;
 }
 
+export interface NasHealthLocation {
+  id: string;
+  name: string;
+  status: string;
+  last_success_at: string | null;
+  last_scan_at: string | null;
+  notifications_active: boolean;
+}
+
+export interface NasHealth {
+  service_status: string;
+  last_heartbeat_at: string | null;
+  last_db_write_at: string | null;
+  last_reconciliation_at: string | null;
+  pending_queue_count: number;
+  connected: number;
+  disconnected: number;
+  monitoring_mode: string;
+  process_id: number | null;
+  detail: string;
+  locations: NasHealthLocation[];
+}
+
 export interface NasAccessIssue {
   id: string;
   nas_id: string;
@@ -235,6 +258,59 @@ export interface NasEventPage {
   total: number;
   page: number;
   page_size: number;
+}
+
+export interface AttributedNasEvent {
+  id: string;
+  nas_id: string;
+  node_id: string | null;
+  nas_name: string;
+  event_type: string;
+  file_name: string;
+  relative_path: string;
+  full_path: string;
+  file_size: number | null;
+  detected_at: string;
+  verification_status: string;
+  monitoring_computer: string;
+  monitoring_user: string;
+  nas_server: string;
+  employee_name: string;
+  windows_username: string;
+  domain: string;
+  sid: string;
+  source_computer: string;
+  source_ip: string;
+  attribution_status: string;
+  attribution_notes: string;
+  audit_time: string | null;
+}
+
+export interface AttributedNasEventPage {
+  items: AttributedNasEvent[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface EmployeeRecord {
+  id: string;
+  employee_name: string;
+  windows_username: string;
+  domain: string;
+  sid: string;
+  department: string;
+  active: boolean;
+}
+
+export interface AuditServerStatus {
+  id: string;
+  name: string;
+  enabled: boolean;
+  last_success_at: string | null;
+  last_error: string;
+  gap_detected: boolean;
+  log_cleared_at: string | null;
 }
 
 export interface NasNode {

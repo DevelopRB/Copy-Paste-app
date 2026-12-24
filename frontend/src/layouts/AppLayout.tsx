@@ -15,10 +15,11 @@ import { UpdateBanner } from "../components/UpdateBanner";
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/activity", label: "File Activity", icon: TableProperties, end: false },
+  { to: "/nas", label: "NAS Monitoring", icon: HardDrive, end: false },
+  { to: "/nas/employees", label: "Employee Activity", icon: TableProperties, end: false },
+  { to: "/activity", label: "File Activity", icon: TableProperties, end: true },
   { to: "/history", label: "File History", icon: FileClock, end: false },
   { to: "/printers", label: "Printers & Folders", icon: FolderTree, end: false },
-  { to: "/nas", label: "NAS Monitoring", icon: HardDrive, end: false },
   { to: "/agents", label: "Monitoring Agents", icon: MonitorSmartphone, end: false },
   { to: "/reports", label: "Reports & Exports", icon: ScrollText, end: false },
   { to: "/settings", label: "Settings", icon: Settings, end: false },

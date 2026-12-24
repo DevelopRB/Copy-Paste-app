@@ -3,6 +3,7 @@ import { NavLink } from "react-router-dom";
 const TABS = [
   { to: "/nas", label: "Locations", end: true },
   { to: "/nas/activity", label: "Activity", end: false },
+  { to: "/nas/employees", label: "Employee Activity", end: false },
   { to: "/nas/explore", label: "Folder Explorer", end: false },
 ];
 

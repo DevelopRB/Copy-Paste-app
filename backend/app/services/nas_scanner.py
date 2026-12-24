@@ -21,6 +21,8 @@ from app.core.timeutil import utcnow
 from app.models.entities import new_id
 from app.models.nas import NasAccessIssue, NasEvent, NasLocation, NasNode, NasPending, NasScanCheckpoint
 from app.services.nas_credentials import ensure_connected
+from app.services.nas_drain import drain_queue
+from app.services import nas_queue
 
 LIVE = "LIVE_MONITOR"
 RECON = "RECONCILIATION"
@@ -158,12 +160,171 @@ def scan_location(
 ) -> None:
     with nas_lock(location.id):
         _scan(db, location, now=now or utcnow(), walk=walk or os.walk)
+        drain_queue(db)
 
 
-def settle_pending(db: Session, location: NasLocation, *, now: datetime | None = None) -> None:
+def settle_pending(db: Session, location: NasLocation, *, now: datetime | None = None, limit: int = 25) -> None:
     with nas_lock(location.id):
-        _settle(db, location, now or utcnow())
+        _settle(db, location, now or utcnow(), limit=limit)
         db.commit()
+        drain_queue(db)
+
+
+def confirm_missing(
+    db: Session,
+    location: NasLocation,
+    *,
+    now: datetime | None = None,
+    after_id: str = "",
+    limit: int = 250,
+) -> str:
+    """Notice files that disappeared since the last walk.
+
+    Returns the last checked id, or an empty string when this pass is finished.
+    An unreachable share marks nothing deleted.
+    """
+    with nas_lock(location.id):
+        db.refresh(location)
+        if not location.enabled or location.removed or not location.baseline_completed:
+            return ""
+        if location.status in {"scanning", "disconnected", "disabled"}:
+            return after_id
+        moment = now or utcnow()
+        if not _share_listable(location.unc_path):
+            return after_id
+        rows = (
+            db.query(NasNode)
+            .filter(
+                NasNode.nas_id == location.id,
+                NasNode.status.in_(("present", "processing")),
+                NasNode.id > after_id,
+            )
+            .order_by(NasNode.id.asc())
+            .limit(limit)
+            .all()
+        )
+        if not rows:
+            return ""
+        missing: list[NasNode] = []
+        for node in rows:
+            state = _path_state(node)
+            if state is False and _parent_listable(node.full_path):
+                missing.append(node)
+        if not _share_listable(location.unc_path):
+            return after_id
+        present = max(location.file_count + location.folder_count, 1)
+        if len(missing) >= 100 and len(missing) > present * 0.10:
+            location.last_error = "A presence check looked incomplete, so no files were marked deleted."
+            db.commit()
+            return rows[-1].id if len(rows) == limit else ""
+        files_gone = 0
+        folders_gone = 0
+        for node in missing:
+            if _path_state(node) is not False or not _parent_listable(node.full_path):
+                continue
+            db.query(NasPending).filter(NasPending.nas_id == location.id, NasPending.path_key == node.path_key).delete()
+            _mark_missing(db, location, node, moment, source=RECON, reliable=False)
+            if node.is_directory:
+                folders_gone += 1
+            else:
+                files_gone += 1
+        if files_gone or folders_gone:
+            location.file_count = max(0, location.file_count - files_gone)
+            location.folder_count = max(0, location.folder_count - folders_gone)
+            location.last_error = ""
+        db.commit()
+        drain_queue(db)
+        return rows[-1].id if len(rows) == limit else ""
+
+
+def confirm_arrivals(
+    db: Session,
+    location: NasLocation,
+    *,
+    now: datetime | None = None,
+    after_id: str = "",
+    limit: int = 40,
+) -> str:
+    """Notice files and folders that appeared since the last walk.
+
+    Returns the last checked folder id, or an empty string when this pass is finished.
+    An unreachable share records nothing.
+    """
+    with nas_lock(location.id):
+        db.refresh(location)
+        if not location.enabled or location.removed or not location.baseline_completed:
+            return ""
+        if location.status in {"scanning", "disconnected", "disabled"}:
+            return after_id
+        moment = now or utcnow()
+        if not _share_listable(location.unc_path):
+            return after_id
+        folders = (
+            db.query(NasNode)
+            .filter(
+                NasNode.nas_id == location.id,
+                NasNode.is_directory.is_(True),
+                NasNode.status != "missing",
+                NasNode.id > after_id,
+            )
+            .order_by(NasNode.id.asc())
+            .limit(limit)
+            .all()
+        )
+        directories = []
+        if not after_id:
+            directories.append(location.unc_path)
+        directories.extend(folder.full_path for folder in folders)
+        discovered: list[str] = []
+        for directory in directories:
+            try:
+                names = os.listdir(directory)
+            except OSError:
+                continue
+            for name in names:
+                if ignored_name(name):
+                    continue
+                discovered.append(os.path.join(directory, name))
+        if not _share_listable(location.unc_path):
+            return after_id
+        keys = [path_key(full) for full in discovered]
+        parent_keys = [path_key(os.path.dirname(full)) for full in discovered]
+        known = (
+            db.query(NasNode)
+            .filter(NasNode.nas_id == location.id, NasNode.path_key.in_(keys + parent_keys or [""]))
+            .all()
+        )
+        by_key = {node.path_key: node for node in known}
+        for full in discovered:
+            key = path_key(full)
+            existing = by_key.get(key)
+            if os.path.isdir(full):
+                if existing is not None and existing.status != "missing":
+                    continue
+                _remember_dir(db, location, by_key, full, moment, location.scan_generation, fresh=None)
+                node = by_key[key]
+                _emit_tree_event(db, location, node, "FOLDER_CREATED", moment, previous=None)
+                continue
+            if not os.path.isfile(full):
+                continue
+            if existing is not None and existing.status != "missing":
+                continue
+            _upsert_file(
+                db,
+                location,
+                by_key,
+                full,
+                moment,
+                location.scan_generation,
+                baseline=False,
+                source=RECON,
+            )
+        _settle(db, location, moment)
+        db.commit()
+        drain_queue(db)
+        if len(folders) == limit:
+            return folders[-1].id
+        return ""
 
 
 def observe_live(
@@ -187,6 +348,7 @@ def observe_live(
         elif kind in {"created", "modified"}:
             _live_touch(db, location, full_path, kind, moment)
         db.commit()
+        drain_queue(db)
 
 
 def _scan(db: Session, location: NasLocation, *, now: datetime, walk: WalkFn) -> None:
@@ -199,7 +361,14 @@ def _scan(db: Session, location: NasLocation, *, now: datetime, walk: WalkFn) ->
     root = location.unc_path
     failure = ensure_connected(root)
     if failure or not _root_available(root):
-        _mark_disconnected(db, location, now, failure or "Path is not accessible from this server.")
+        _mark_disconnected(
+            db,
+            location,
+            now,
+            failure or "Path is not accessible from this server.",
+            announce=not was_disconnected,
+        )
+        location.scan_requested = False
         db.commit()
         return
     if was_disconnected:
@@ -219,8 +388,46 @@ def _root_available(root: str) -> bool:
         return False
 
 
-def _mark_disconnected(db: Session, location: NasLocation, now: datetime, detail: str = "Path is not accessible from this server.") -> None:
-    if location.status != "disconnected":
+def _share_listable(root: str) -> bool:
+    failure = ensure_connected(root)
+    if failure or not _root_available(root):
+        return False
+    try:
+        os.listdir(root)
+    except OSError:
+        return False
+    return True
+
+
+def _path_state(node: NasNode) -> bool | None:
+    try:
+        if node.is_directory:
+            return os.path.isdir(node.full_path)
+        return os.path.isfile(node.full_path)
+    except OSError:
+        return None
+
+
+def _parent_listable(full_path: str) -> bool:
+    parent = os.path.dirname(full_path)
+    if not parent:
+        return False
+    try:
+        os.listdir(parent)
+    except OSError:
+        return False
+    return True
+
+
+def _mark_disconnected(
+    db: Session,
+    location: NasLocation,
+    now: datetime,
+    detail: str = "Path is not accessible from this server.",
+    *,
+    announce: bool = True,
+) -> None:
+    if announce and location.status != "disconnected":
         location.disconnected_at = now
         _emit(
             db,
@@ -877,6 +1084,7 @@ def _emit_tree_event(
         file_size=node.size,
         sha256=node.sha256,
         detected_at=now,
+        last_observed_at=node.last_seen_at if source == RECON else None,
         source=source,
         reliable=reliable,
         notes="" if reliable else RECON_NOTE,
@@ -896,6 +1104,7 @@ def _mark_missing(
     signature = f"{event_type}|{node.path_key}"
     node.status = "missing"
     node.available = False
+    observed = node.last_seen_at
     node.last_seen_at = now
     if node.last_event_key == signature:
         return
@@ -916,14 +1125,21 @@ def _mark_missing(
         file_size=node.size,
         sha256=node.sha256,
         detected_at=now,
+        last_observed_at=observed,
         source=source,
         reliable=reliable,
         notes=note,
     )
 
 
-def _settle(db: Session, location: NasLocation, now: datetime) -> None:
-    rows = db.query(NasPending).filter(NasPending.nas_id == location.id).all()
+def _settle(db: Session, location: NasLocation, now: datetime, limit: int = 25) -> None:
+    rows = (
+        db.query(NasPending)
+        .filter(NasPending.nas_id == location.id)
+        .order_by(NasPending.detected_at.desc())
+        .limit(limit)
+        .all()
+    )
     for row in rows:
         if not os.path.isfile(row.full_path):
             db.delete(row)
@@ -976,6 +1192,7 @@ def _settle(db: Session, location: NasLocation, now: datetime) -> None:
             event_type = "FILE_MODIFIED"
         reliable = row.source == LIVE
         signature = f"{event_type}|{size}|{digest}|{node.path_key}"
+        observed = node.last_seen_at
         node.size = size
         node.mtime = mtime
         node.sha256 = digest
@@ -1000,6 +1217,7 @@ def _settle(db: Session, location: NasLocation, now: datetime) -> None:
             sha256=digest,
             previous_sha256=previous_sha,
             detected_at=row.detected_at,
+            last_observed_at=observed,
             copy_completed_at=now,
             source=row.source,
             reliable=reliable,
@@ -1075,34 +1293,39 @@ def _emit(
     sha256: str | None = None,
     previous_sha256: str | None = None,
     copy_completed_at: datetime | None = None,
+    last_observed_at: datetime | None = None,
 ) -> None:
     user, computer = _host()
     received = utcnow()
-    db.add(
-        NasEvent(
-            nas_id=location.id,
-            node_id=node.id if node else None,
-            nas_name=location.name,
-            event_type=event_type,
-            file_name=file_name,
-            extension="" if is_directory else extension_of(file_name),
-            relative_path=relative_path,
-            full_path=full_path,
-            previous_path=previous_path,
-            is_directory=is_directory,
-            file_size=file_size,
-            sha256=sha256,
-            previous_sha256=previous_sha256,
-            detected_at=detected_at,
-            copy_completed_at=copy_completed_at,
-            server_received_at=received,
-            event_source=source,
-            monitoring_reliable=reliable,
-            verification_status="observed" if reliable else "reconstructed",
-            host_name=computer,
-            host_user=user,
-            notes=notes,
-        )
+    event_id = new_id()
+    nas_queue.enqueue(
+        {
+            "id": event_id,
+            "event_key": event_id,
+            "nas_id": location.id,
+            "node_id": node.id if node else None,
+            "nas_name": location.name,
+            "event_type": event_type,
+            "file_name": file_name,
+            "extension": "" if is_directory else extension_of(file_name),
+            "relative_path": relative_path,
+            "full_path": full_path,
+            "previous_path": previous_path,
+            "is_directory": is_directory,
+            "file_size": file_size,
+            "sha256": sha256,
+            "previous_sha256": previous_sha256,
+            "detected_at": detected_at.isoformat(),
+            "last_observed_at": last_observed_at.isoformat() if last_observed_at else None,
+            "copy_completed_at": copy_completed_at.isoformat() if copy_completed_at else None,
+            "server_received_at": received.isoformat(),
+            "event_source": source,
+            "monitoring_reliable": reliable,
+            "verification_status": "observed" if reliable else "reconstructed",
+            "host_name": computer,
+            "host_user": user,
+            "notes": notes,
+        }
     )
 
 
@@ -1145,7 +1368,14 @@ def _live_delete(db: Session, location: NasLocation, full_path: str, now: dateti
     if node is None or node.status == "missing":
         return
     db.query(NasPending).filter(NasPending.nas_id == location.id, NasPending.path_key == key).delete()
+    was_directory = node.is_directory
+    counted = node.status in {"present", "processing"}
     _mark_missing(db, location, node, now, source=LIVE, reliable=True)
+    if counted:
+        if was_directory:
+            location.folder_count = max(0, location.folder_count - 1)
+        else:
+            location.file_count = max(0, location.file_count - 1)
 
 
 def _live_move(db: Session, location: NasLocation, src: str, dest: str, now: datetime) -> None:

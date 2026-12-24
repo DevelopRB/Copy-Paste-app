@@ -9,7 +9,7 @@ from app.core.paths import path_key
 from app.core.timeutil import utcnow
 from app.database.session import SessionLocal
 from app.models.nas import NasAccessIssue, NasEvent, NasLocation, NasNode, NasScanCheckpoint
-from app.services.nas_scanner import WalkPaused, observe_live, scan_location, settle_pending
+from app.services.nas_scanner import WalkPaused, confirm_arrivals, confirm_missing, observe_live, scan_location, settle_pending
 from app.services.nas_worker import _defer_recheck, _due, _scan_order
 
 
@@ -264,6 +264,90 @@ def test_live_notification_is_not_duplicated_by_the_scan(tmp_path):
         assert db.query(NasEvent).filter_by(nas_id=location.id, event_type="FILE_ADDED").count() == 1
 
 
+def test_presence_check_records_a_delete_without_waiting_for_the_next_scan(tmp_path):
+    root = tmp_path / "Data"
+    root.mkdir()
+    target = root / "new test status.xlsx"
+    target.write_bytes(b"paste")
+    (root / "keep.pdf").write_bytes(b"stay")
+    with SessionLocal() as db:
+        location = _share(db, root, stable=0)
+        scan_location(db, location)
+        db.refresh(location)
+        before = location.file_count
+        target.unlink()
+        confirm_missing(db, location)
+        db.refresh(location)
+        deleted = db.query(NasEvent).filter_by(nas_id=location.id, event_type="FILE_DELETED").one()
+        assert deleted.file_name == "new test status.xlsx"
+        assert deleted.verification_status == "reconstructed"
+        assert location.file_count == before - 1
+        kept = db.query(NasNode).filter_by(nas_id=location.id, name="keep.pdf").one()
+        assert kept.status == "present"
+
+
+def test_arrival_check_records_a_new_file_without_waiting_for_the_next_scan(tmp_path):
+    root = tmp_path / "Data"
+    root.mkdir()
+    (root / "keep.pdf").write_bytes(b"stay")
+    with SessionLocal() as db:
+        location = _share(db, root, stable=0)
+        scan_location(db, location)
+        added = root / "Test ISBNs.xlsx"
+        added.write_bytes(b"isbn-list")
+        confirm_arrivals(db, location)
+        settle_pending(db, location)
+        row = db.query(NasEvent).filter_by(nas_id=location.id, event_type="FILE_ADDED", file_name="Test ISBNs.xlsx").one()
+        assert row.relative_path == "Test ISBNs.xlsx"
+        db.refresh(location)
+        assert location.file_count == 2
+
+
+def test_disconnected_share_is_not_retried_until_scan_is_requested():
+    now = utcnow()
+    location = NasLocation(
+        status="disconnected",
+        baseline_completed=True,
+        last_scan_at=now - timedelta(hours=2),
+        scan_interval_seconds=300,
+        scan_requested=False,
+    )
+    assert _due(location, now + timedelta(hours=1), now) is False
+    location.scan_requested = True
+    assert _due(location, now, now) is True
+
+
+def test_failed_scan_clears_the_scan_request(tmp_path):
+    root = tmp_path / "gone"
+    root.mkdir()
+    with SessionLocal() as db:
+        location = _share(db, root)
+        root.rmdir()
+        location.scan_requested = True
+        db.commit()
+        scan_location(db, location)
+        db.refresh(location)
+        assert location.status == "disconnected"
+        assert location.scan_requested is False
+        scan_location(db, location)
+        assert db.query(NasEvent).filter_by(nas_id=location.id, event_type="NAS_DISCONNECTED").count() == 1
+
+
+def test_presence_check_does_not_delete_when_the_share_is_gone(tmp_path):
+    root = tmp_path / "Data"
+    root.mkdir()
+    (root / "Book1.pdf").write_bytes(b"stay")
+    parked = tmp_path / "offline"
+    with SessionLocal() as db:
+        location = _share(db, root, stable=0)
+        scan_location(db, location)
+        os.rename(root, parked)
+        confirm_missing(db, location)
+        node = db.query(NasNode).filter_by(nas_id=location.id, name="Book1.pdf").one()
+        assert node.status == "present"
+        assert "FILE_DELETED" not in _types(db, location)
+
+
 def test_locations_are_independent_and_temp_files_are_ignored(tmp_path):
     first = tmp_path / "one"
     second = tmp_path / "two"
@@ -334,7 +418,10 @@ def test_api_permissions_explorer_and_excel(client, admin_headers, operator_head
     nas_id = created.json()["id"]
     scanned = client.post(f"/api/nas/{nas_id}/scan", headers=admin_headers)
     assert scanned.status_code == 200, scanned.text
-    assert scanned.json()["connection"] == "connected"
+    assert scanned.json()["status"] == "queued"
+    with SessionLocal() as db:
+        location = db.get(NasLocation, nas_id)
+        scan_location(db, location)
     listing = client.get("/api/nas", headers=admin_headers).json()
     assert listing[0]["file_count"] == 30
     assert listing[0]["folder_count"] == 1
@@ -346,6 +433,10 @@ def test_api_permissions_explorer_and_excel(client, admin_headers, operator_head
     (root / "Books" / "added.pdf").write_bytes(b"new-file")
     again = client.post(f"/api/nas/{nas_id}/scan", headers=admin_headers)
     assert again.status_code == 200
+    with SessionLocal() as db:
+        location = db.get(NasLocation, nas_id)
+        scan_location(db, location)
+        settle_pending(db, location)
     exported = client.get("/api/nas/reports/export?format=xlsx&report_type=activity&tz_offset_minutes=-330", headers=operator_headers)
     assert exported.status_code == 200
     workbook = load_workbook(BytesIO(exported.content))
@@ -407,7 +498,7 @@ def test_shutdown_resumes_from_the_last_finished_folder(tmp_path, monkeypatch):
         assert location.file_count == 3
         assert location.folder_count == 3
         assert db.query(NasScanCheckpoint).filter_by(nas_id=location.id).count() == 0
-        stated_keys = {path_key(item) for item in stated}
+        stated_keys = {path_key(str(item)) for item in stated}
         remaining = {path_key(str(root / name / "book.pdf")) for name in ("a", "b", "c")} - {finished_file}
         assert finished_file not in stated_keys
         assert remaining <= stated_keys
@@ -441,7 +532,7 @@ def test_restart_continues_a_scan_that_was_saved_without_checkpoints(tmp_path, m
         db.refresh(location)
         assert location.status == "connected"
         assert location.file_count == 3
-        stated_keys = {path_key(item) for item in stated}
+        stated_keys = {path_key(str(item)) for item in stated}
         assert path_key(str(root / "a" / "book.pdf")) not in stated_keys
         assert path_key(str(root / "b" / "book.pdf")) in stated_keys
         assert path_key(str(root / "c" / "book.pdf")) in stated_keys
@@ -501,7 +592,7 @@ def test_unreachable_nas_is_left_alone_until_scan_is_requested():
     parked.scan_requested = True
     assert _due(parked, now, now) is True
     ready = NasLocation(status="disconnected", baseline_completed=True, last_scan_at=now - timedelta(hours=2), scan_interval_seconds=300, scan_requested=False)
-    assert _due(ready, now, now - timedelta(hours=1)) is True
+    assert _due(ready, now, now - timedelta(hours=1)) is False
 
 
 def test_incomplete_scan_does_not_mark_the_inventory_deleted(tmp_path):

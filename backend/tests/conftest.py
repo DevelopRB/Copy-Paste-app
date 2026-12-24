@@ -8,6 +8,8 @@ os.environ["JWT_SECRET"] = "test-secret"
 os.environ["SEED_ON_STARTUP"] = "true"
 os.environ["ENROLLMENT_KEY"] = ""
 os.environ["NAS_WORKER_ENABLED"] = "false"
+os.environ["AUDIT_COLLECTOR_ENABLED"] = "false"
+os.environ["AUDIT_SERVERS"] = "publishing"
 os.environ["NAS_USERNAME"] = ""
 os.environ["NAS_PASSWORD"] = ""
 
@@ -25,6 +27,9 @@ def reset_database():
 
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
+    queue_file = _root / "nas_event_queue.db"
+    if queue_file.exists():
+        queue_file.unlink()
     with SessionLocal() as db:
         seed_if_empty(db)
     yield

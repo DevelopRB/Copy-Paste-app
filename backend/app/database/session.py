@@ -60,3 +60,11 @@ def _ensure_nas_columns() -> None:
         names = {row[1] for row in rows}
         if "notifications_active" not in names:
             conn.exec_driver_sql("ALTER TABLE nas_locations ADD COLUMN notifications_active BOOLEAN NOT NULL DEFAULT 0")
+        event_rows = conn.exec_driver_sql("PRAGMA table_info(nas_events)").fetchall()
+        event_names = {row[1] for row in event_rows}
+        if event_names and "last_observed_at" not in event_names:
+            conn.exec_driver_sql("ALTER TABLE nas_events ADD COLUMN last_observed_at DATETIME")
+        if event_names and "event_key" not in event_names:
+            conn.exec_driver_sql("ALTER TABLE nas_events ADD COLUMN event_key VARCHAR(80) NOT NULL DEFAULT ''")
+        if event_names:
+            conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_nas_events_event_key ON nas_events(event_key) WHERE event_key != ''")

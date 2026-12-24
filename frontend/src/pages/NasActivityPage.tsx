@@ -3,8 +3,8 @@ import { Link } from "react-router-dom";
 import { NasTabs } from "../components/NasTabs";
 import { ActivityPill, PageHeader } from "../components/StatusBadge";
 import { useLiveRefresh } from "../hooks/useLiveRefresh";
-import { activityLabel, api, downloadAuthorized, formatDate, formatSize, formatTime, timezoneOffsetMinutes } from "../services/api";
-import type { NasEventPage, NasLocation, NasSummary } from "../types";
+import { activityLabel, api, downloadAuthorized, formatDate, formatTime, timezoneOffsetMinutes } from "../services/api";
+import type { AttributedNasEventPage, NasLocation, NasSummary } from "../types";
 
 const ACTIVITIES = [
   "FILE_ADDED",
@@ -19,10 +19,12 @@ const ACTIVITIES = [
   "FOLDER_MOVED",
 ];
 
+const STATUSES = ["VERIFIED", "UNKNOWN", "AMBIGUOUS", "PENDING_AUDIT"];
+
 export function NasActivityPage() {
   const [locations, setLocations] = useState<NasLocation[]>([]);
   const [summary, setSummary] = useState<NasSummary | null>(null);
-  const [pageData, setPageData] = useState<NasEventPage | null>(null);
+  const [pageData, setPageData] = useState<AttributedNasEventPage | null>(null);
   const [error, setError] = useState("");
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState("detected_at_desc");
@@ -30,10 +32,10 @@ export function NasActivityPage() {
     search: "",
     nas_id: "",
     activity: "",
-    extension: "",
     folder: "",
     employee: "",
     computer: "",
+    attribution_status: "",
     date_from: "",
     date_to: "",
   });
@@ -44,13 +46,14 @@ export function NasActivityPage() {
     params.set("page", String(nextPage));
     params.set("page_size", "25");
     params.set("sort", sort);
+    params.set("file_changes", "true");
     if (filters.search) params.set("search", filters.search);
     if (filters.nas_id) params.set("nas_id", filters.nas_id);
     if (filters.activity) params.set("activity", filters.activity);
-    if (filters.extension) params.set("extension", filters.extension);
     if (filters.folder) params.set("folder", filters.folder);
     if (filters.employee) params.set("employee", filters.employee);
     if (filters.computer) params.set("computer", filters.computer);
+    if (filters.attribution_status) params.set("attribution_status", filters.attribution_status);
     if (filters.date_from) params.set("date_from", new Date(`${filters.date_from}T00:00:00`).toISOString());
     if (filters.date_to) params.set("date_to", new Date(`${filters.date_to}T23:59:59`).toISOString());
     return params;
@@ -69,7 +72,7 @@ export function NasActivityPage() {
   async function load(nextPage = page) {
     const [locationRows, events, summaryBody] = await Promise.all([
       api<NasLocation[]>("/api/nas"),
-      api<NasEventPage>(`/api/nas/events?${query(nextPage).toString()}`),
+      api<AttributedNasEventPage>(`/api/attribution/events?${query(nextPage).toString()}`),
       api<NasSummary>(`/api/nas/summary?${todayQuery()}`),
     ]);
     setLocations(locationRows);
@@ -106,8 +109,8 @@ export function NasActivityPage() {
   return (
     <div>
       <PageHeader
-        title="NAS Activity"
-        subtitle="Reconstructed rows were found by a later scan. Their time is when the server noticed the change, not a verified copy time. Employee and computer are the monitoring service, because a share listing does not name the person who copied the file."
+        title="File Activity"
+        subtitle="Live NAS file and folder activity. The list refreshes on its own. An employee is named only when a Windows Security audit record identifies one user."
         action={
           <div className="flex gap-2">
             <button className="btn-primary" type="button" onClick={() => exportReport("xlsx").catch((err: Error) => setError(err.message))}>Export Excel</button>
@@ -133,10 +136,13 @@ export function NasActivityPage() {
           <option value="">All activity</option>
           {ACTIVITIES.map((item) => <option key={item} value={item}>{activityLabel(item)}</option>)}
         </select>
-        <input className="field" placeholder="Extension, such as pdf" value={draft.extension} onChange={(event) => setDraft({ ...draft, extension: event.target.value })} />
         <input className="field" placeholder="Folder path" value={draft.folder} onChange={(event) => setDraft({ ...draft, folder: event.target.value })} />
         <input className="field" placeholder="Employee" value={draft.employee} onChange={(event) => setDraft({ ...draft, employee: event.target.value })} />
-        <input className="field" placeholder="Computer" value={draft.computer} onChange={(event) => setDraft({ ...draft, computer: event.target.value })} />
+        <input className="field" placeholder="Source computer or IP" value={draft.computer} onChange={(event) => setDraft({ ...draft, computer: event.target.value })} />
+        <select className="field" value={draft.attribution_status} onChange={(event) => setDraft({ ...draft, attribution_status: event.target.value })}>
+          <option value="">All attribution statuses</option>
+          {STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
         <select className="field" value={sort} onChange={(event) => setSort(event.target.value)}>
           <option value="detected_at_desc">Latest first</option>
           <option value="detected_at_asc">Oldest first</option>
@@ -155,7 +161,11 @@ export function NasActivityPage() {
               <th className="px-4 py-3">File name</th>
               <th className="px-4 py-3">Complete path</th>
               <th className="px-4 py-3">Activity</th>
-              <th className="px-4 py-3">File size</th>
+              <th className="px-4 py-3">Employee</th>
+              <th className="px-4 py-3">Windows user</th>
+              <th className="px-4 py-3">Source computer</th>
+              <th className="px-4 py-3">Source IP</th>
+              <th className="px-4 py-3">Attribution</th>
               <th className="px-4 py-3">Date</th>
               <th className="px-4 py-3">Time</th>
             </tr>
@@ -172,13 +182,21 @@ export function NasActivityPage() {
                   <ActivityPill value={row.event_type} />
                   {row.verification_status !== "observed" && <div className="mt-1 text-xs text-amber-800">Reconstructed</div>}
                 </td>
-                <td className="px-4 py-3">{formatSize(row.file_size)}</td>
+                <td className="px-4 py-3">{row.attribution_status === "VERIFIED" ? row.employee_name || "—" : "—"}</td>
+                <td className="px-4 py-3">{row.attribution_status === "VERIFIED" ? row.windows_username || "—" : "—"}</td>
+                <td className="px-4 py-3">{row.attribution_status === "VERIFIED" ? row.source_computer || "—" : "—"}</td>
+                <td className="px-4 py-3">{row.attribution_status === "VERIFIED" ? row.source_ip || "—" : "—"}</td>
+                <td className="px-4 py-3">
+                  <div className="font-semibold">{row.attribution_status}</div>
+                  <div className="mt-1 text-xs text-slate-500">NAS server {row.nas_server || "—"}</div>
+                  <div className="text-xs text-slate-500">Monitor {row.monitoring_computer || "—"}</div>
+                </td>
                 <td className="px-4 py-3">{formatDate(row.detected_at)}</td>
                 <td className="px-4 py-3">{formatTime(row.detected_at)}</td>
               </tr>
             ))}
             {pageData && pageData.items.length === 0 && (
-              <tr><td className="px-4 py-6 text-slate-500" colSpan={7}>No NAS activity matches these filters.</td></tr>
+              <tr><td className="px-4 py-6 text-slate-500" colSpan={11}>No NAS activity matches these filters.</td></tr>
             )}
           </tbody>
         </table>

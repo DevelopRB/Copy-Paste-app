@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     nas_default_stable_seconds: float = 2.0
     nas_username: str = ""
     nas_password: str = ""
+    audit_collector_enabled: bool = True
+    audit_channel: str = "ForwardedEvents"
+    audit_servers: str = "publishing"
+    audit_drop_dir: str = ""
+    audit_match_window_seconds: int = 900
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -31,7 +31,8 @@ from app.services.audit import write_audit
 from app.services.backup import create_backup, list_backups, verify_backup
 from app.services.nas_export import build_csv, build_workbook
 from app.services.nas_query import ACTIVITY_TYPES, ancestors, apply_event_filters, sort_events, timeline
-from app.services.nas_scanner import probe_path, scan_location
+from app.services.nas_health import health_snapshot
+from app.services.nas_scanner import probe_path
 
 router = APIRouter(prefix="/nas", tags=["nas"])
 
@@ -206,18 +207,14 @@ def request_scan(
     if not location.enabled:
         raise HTTPException(status_code=409, detail="Enable monitoring before scanning")
     write_audit(db, user, "nas.scan", "nas_location", location.id, {})
-    if settings.nas_worker_enabled:
-        already = location.status == "scanning"
-        location.scan_requested = True
-        db.commit()
-        if already:
-            message = "Already scanning. The folder and file totals stay at the saved count until a new folder is reached. The checked number is the folders this pass has finished."
-        else:
-            message = "Scan queued. It will start when the monitor is free."
-        return {"status": "queued", "message": message}
-    scan_location(db, location)
-    db.refresh(location)
-    return {"status": "scanned", "connection": location.status}
+    already = location.status == "scanning"
+    location.scan_requested = True
+    db.commit()
+    if already:
+        message = "Already scanning. The folder and file totals stay at the saved count until a new folder is reached. The checked number is the folders this pass has finished."
+    else:
+        message = "Scan queued. It will start when the monitor is free."
+    return {"status": "queued", "message": message}
 
 
 @router.get("/backups")
@@ -234,6 +231,11 @@ def backup_now(_: User = Depends(require_admin)) -> dict:
     if created is None:
         raise HTTPException(status_code=409, detail="This database cannot be backed up from here")
     return {"file": created.name, "bytes": created.stat().st_size, "check": verify_backup(Path(created))}
+
+
+@router.get("/health")
+def nas_health(db: Session = Depends(get_db), _: User = Depends(get_current_user)) -> dict:
+    return health_snapshot(db)
 
 
 @router.get("/summary", response_model=NasSummaryOut)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -130,10 +131,36 @@ def notify_update() -> None:
         pass
 
 
+def start_monitor() -> None:
+    """Start the NAS monitor in its own process. A second copy exits on its own lock."""
+    creation = 0
+    if os.name == "nt":
+        creation = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    if getattr(sys, "frozen", False):
+        command = [sys.executable, "--nas-monitor"]
+    else:
+        command = [sys.executable, str(Path(__file__).resolve()), "--nas-monitor"]
+    subprocess.Popen(
+        command,
+        cwd=str(app_home()),
+        close_fds=True,
+        creationflags=creation,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def main() -> None:
+    if "--nas-monitor" in sys.argv:
+        prepare_environment()
+        from app.services.nas_service import run_monitor
+
+        run_monitor()
+        return
     home = prepare_environment()
     log_path = home / "filetrack.log"
     try:
+        start_monitor()
         if not port_free(8000):
             webbrowser.open("http://127.0.0.1:8000")
             return

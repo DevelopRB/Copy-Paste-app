@@ -22,17 +22,17 @@ async def lifespan(_: FastAPI):
     logging.basicConfig(level=logging.INFO)
     init_db()
     threading.Thread(target=_backup_quietly, name="db-backup", daemon=True).start()
-    if settings.nas_worker_enabled:
-        from app.services.nas_worker import nas_worker
+    if settings.audit_collector_enabled:
+        from app.services.audit_worker import audit_worker
 
-        nas_worker.start()
-        logger.info("NAS monitor started")
+        audit_worker.start()
+        logger.info("Audit collector started")
     logger.info("File tracking backend ready")
     yield
-    if settings.nas_worker_enabled:
-        from app.services.nas_worker import nas_worker
+    if settings.audit_collector_enabled:
+        from app.services.audit_worker import audit_worker
 
-        nas_worker.stop()
+        audit_worker.stop()
 
 
 def create_app() -> FastAPI:
