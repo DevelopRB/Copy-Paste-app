@@ -1,0 +1,172 @@
+"""Start the installed File Tracking app, then watch GitHub for a newer release."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import socket
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+
+def app_home() -> Path:
+    root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    return root / "FileTrack"
+
+
+def bundle_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parents[1]
+
+
+def install_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[1]
+
+
+def prepare_environment() -> Path:
+    home = app_home()
+    data = home / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    env_path = home / ".env"
+    if not env_path.exists():
+        env_path.write_text(
+            "\n".join(
+                [
+                    f"JWT_SECRET={secrets.token_urlsafe(48)}",
+                    "NAS_USERNAME=",
+                    "NAS_PASSWORD=",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+    _load_env(env_path)
+    os.chdir(home)
+    os.environ["DATABASE_URL"] = "sqlite:///" + (data / "tracking.db").as_posix()
+    os.environ["FILETRACK_PACKAGED"] = "1"
+    os.environ["FILETRACK_INSTALL_DIR"] = str(install_dir())
+    built = bundle_dir() / "frontend" / "dist"
+    packaged = bundle_dir() / "frontend"
+    frontend = built if (built / "index.html").is_file() else packaged
+    os.environ["FILETRACK_FRONTEND_DIR"] = str(frontend)
+    version_file = bundle_dir() / "VERSION"
+    if version_file.is_file():
+        os.environ["FILETRACK_VERSION"] = version_file.read_text(encoding="utf-8").strip()
+    backend = Path(__file__).resolve().parents[1] / "backend"
+    if backend.is_dir() and str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    desktop = Path(__file__).resolve().parent
+    if str(desktop) not in sys.path:
+        sys.path.insert(0, str(desktop))
+    return home
+
+
+def _load_env(path: Path) -> None:
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip())
+
+
+def port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex(("127.0.0.1", port)) != 0
+
+
+def start_server() -> None:
+    import traceback
+
+    import uvicorn
+
+    log_path = app_home() / "filetrack.log"
+    if sys.stdout is None or sys.stderr is None:
+        stream = open(log_path, "a", encoding="utf-8")
+        if sys.stdout is None:
+            sys.stdout = stream
+        if sys.stderr is None:
+            sys.stderr = stream
+    try:
+        uvicorn.run("app.main:app", host="127.0.0.1", port=8000, log_level="info")
+    except Exception:
+        log_path.write_text(traceback.format_exc(), encoding="utf-8")
+
+
+def wait_until_ready(timeout: float = 40.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", 8000), timeout=0.5):
+                return True
+        except OSError:
+            time.sleep(0.3)
+    return False
+
+
+def notify_update() -> None:
+    time.sleep(8)
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+        from app.services.updates import check_for_update
+
+        info = check_for_update()
+    except Exception:
+        return
+    if not info.get("update_available"):
+        return
+    try:
+        from tray_icon import notify
+
+        notify(f"Version {info['latest_version']} is available. Open File Tracking to install it.")
+    except Exception:
+        pass
+
+
+def main() -> None:
+    home = prepare_environment()
+    log_path = home / "filetrack.log"
+    try:
+        if not port_free(8000):
+            webbrowser.open("http://127.0.0.1:8000")
+            return
+        thread = threading.Thread(target=start_server, name="filetrack-server", daemon=True)
+        thread.start()
+        if not wait_until_ready():
+            _fail("File Tracking could not start on port 8000.")
+            return
+        webbrowser.open("http://127.0.0.1:8000")
+        threading.Thread(target=notify_update, name="filetrack-update", daemon=True).start()
+        try:
+            from tray_icon import run_tray
+
+            run_tray()
+        except Exception:
+            thread.join()
+    except Exception as exc:
+        log_path.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+        _fail("File Tracking could not start. See filetrack.log in the FileTrack data folder.")
+
+
+def _fail(message: str) -> None:
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("File Tracking", message)
+        root.destroy()
+    except Exception:
+        print(message)
+
+
+if __name__ == "__main__":
+    main()

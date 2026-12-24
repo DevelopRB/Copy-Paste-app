@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build Windows release
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          gh release create "v$version" `
+            "release/FileTrack-Setup-$version.exe" `
+            "release/FileTrackingAgent.exe" `
+            --title "File Tracking $version" `
+            --notes "Download FileTrack-Setup-$version.exe and run it. Later releases install from the update notice inside the app. FileTrackingAgent.exe is the printer-folder monitor."
