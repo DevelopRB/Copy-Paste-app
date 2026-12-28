@@ -103,6 +103,7 @@ def _stop_for_update() -> None:
         capture_output=True,
         text=True,
         check=False,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
     os._exit(0)
 

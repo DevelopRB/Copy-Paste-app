@@ -26,6 +26,12 @@ def data_dir() -> Path:
     return root / "FileTrack"
 
 
+def _hidden_window() -> int:
+    if os.name != "nt":
+        return 0
+    return subprocess.CREATE_NO_WINDOW
+
+
 def payload_zip() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         bundled = Path(sys._MEIPASS) / "payload.zip"
@@ -52,6 +58,7 @@ def _running(name: str) -> bool:
         capture_output=True,
         text=True,
         check=False,
+        creationflags=_hidden_window(),
     )
     return name.lower() in (result.stdout or "").lower()
 
@@ -75,6 +82,7 @@ def stop_running_app(timeout: float = 25.0) -> None:
             capture_output=True,
             text=True,
             check=False,
+            creationflags=_hidden_window(),
         )
     deadline = time.time() + timeout
     exe = install_dir() / "FileTrack.exe"
@@ -135,7 +143,11 @@ def shortcut(link: Path, target: Path) -> None:
         f"$shortcut.WorkingDirectory = '{target.parent}'; "
         "$shortcut.Save()"
     )
-    subprocess.run(["powershell", "-NoProfile", "-Command", script], check=False)
+    subprocess.run(
+        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+        check=False,
+        creationflags=_hidden_window(),
+    )
 
 
 def create_shortcuts(exe: Path) -> None:

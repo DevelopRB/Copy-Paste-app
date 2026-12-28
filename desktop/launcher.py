@@ -150,6 +150,36 @@ def notify_update() -> None:
         pass
 
 
+_ui_lock_handle = None
+
+
+def acquire_ui_lock(home: Path) -> bool:
+    """Keep one dashboard process. A second start only reopens the browser."""
+    global _ui_lock_handle
+    home.mkdir(parents=True, exist_ok=True)
+    lock_path = home / "filetrack-ui.lock"
+    handle = open(lock_path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            if handle.read(1) == b"":
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return False
+    _ui_lock_handle = handle
+    return True
+
+
 def start_monitor() -> None:
     """Start the NAS monitor in its own process. A second copy exits on its own lock."""
     creation = 0
@@ -179,6 +209,12 @@ def main() -> None:
     home = prepare_environment()
     log_path = home / "filetrack.log"
     try:
+        if not acquire_ui_lock(home):
+            if health_ok() or wait_until_ready(timeout=20.0):
+                open_interface()
+                return
+            _fail("File Tracking is already starting.")
+            return
         if not port_free(8000):
             if health_ok() or wait_until_ready(timeout=20.0):
                 open_interface()

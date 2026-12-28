@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 from pathlib import Path
 
@@ -161,6 +162,7 @@ def _read_channel(channel: str, after_record_id: int) -> str:
         text=True,
         timeout=40,
         check=False,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "wevtutil failed").strip()
