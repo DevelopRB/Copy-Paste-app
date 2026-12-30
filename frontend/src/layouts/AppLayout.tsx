@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { NavLink, Navigate, Outlet, useNavigate } from "react-router-dom";
 import {
   FileClock,
@@ -6,12 +7,15 @@ import {
   LayoutDashboard,
   LogOut,
   MonitorSmartphone,
+  RefreshCw,
   ScrollText,
   Settings,
   TableProperties,
 } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
 import { UpdateBanner } from "../components/UpdateBanner";
+import { UpdateDialog } from "../components/UpdateDialog";
+import { api } from "../services/api";
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
@@ -37,14 +41,30 @@ export function RequireAuth() {
 export function AppLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [version, setVersion] = useState("");
+  const [updateOpen, setUpdateOpen] = useState(false);
+
+  useEffect(() => {
+    fetch("/health")
+      .then((response) => response.json())
+      .then((body: { version?: string }) => setVersion(body.version || ""))
+      .catch(() => setVersion(""));
+    api<{ current_version: string }>("/api/updates")
+      .then((info) => {
+        if (info.current_version) setVersion(info.current_version);
+      })
+      .catch(() => undefined);
+  }, []);
+
   return (
     <div className="min-h-screen lg:grid lg:grid-cols-[240px_1fr]">
-      <aside className="border-b border-line bg-white lg:min-h-screen lg:border-b-0 lg:border-r">
+      <aside className="border-b border-line bg-white lg:flex lg:min-h-screen lg:flex-col lg:border-b-0 lg:border-r">
         <div className="flex items-center gap-3 px-5 py-5">
           <div className="grid h-9 w-9 place-items-center rounded-lg bg-pine text-sm font-bold text-white">FT</div>
           <div>
             <div className="text-sm font-bold leading-tight">File Tracking</div>
             <div className="text-xs text-slate-500">Operations audit</div>
+            <div className="text-xs font-semibold text-pine">Version {version || "…"}</div>
           </div>
         </div>
         <nav className="flex gap-1 overflow-x-auto px-3 pb-3 lg:block lg:space-y-1 lg:px-3">
@@ -64,12 +84,26 @@ export function AppLayout() {
             </NavLink>
           ))}
         </nav>
+        <div className="mt-auto hidden border-t border-line px-4 py-4 lg:block">
+          <p className="text-xs text-slate-500">Running version {version || "…"}</p>
+          <button className="btn-ghost mt-2 w-full" onClick={() => setUpdateOpen(true)}>
+            <RefreshCw size={16} />
+            Check for updates
+          </button>
+        </div>
       </aside>
       <div className="min-w-0">
         <UpdateBanner />
-        <header className="flex items-center justify-between border-b border-line bg-white px-6 py-3">
-          <p className="text-sm text-slate-500">Times are shown in this browser’s timezone. The server stores UTC.</p>
-          <div className="flex items-center gap-3">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-white px-6 py-3">
+          <div>
+            <p className="text-sm text-slate-500">Times are shown in this browser’s timezone. The server stores UTC.</p>
+            <p className="text-xs font-semibold text-pine lg:hidden">Version {version || "…"}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button className="btn-ghost" onClick={() => setUpdateOpen(true)}>
+              <RefreshCw size={16} />
+              Check for updates
+            </button>
             <div className="text-right">
               <div className="text-sm font-semibold">{user?.full_name || user?.username}</div>
               <div className="text-xs uppercase tracking-wide text-slate-500">{user?.role}</div>
@@ -90,6 +124,7 @@ export function AppLayout() {
           <Outlet />
         </main>
       </div>
+      <UpdateDialog open={updateOpen} onClose={() => setUpdateOpen(false)} />
     </div>
   );
 }

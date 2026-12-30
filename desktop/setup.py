@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
 import subprocess
@@ -10,10 +11,29 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from ctypes import wintypes
 from pathlib import Path
 
 APP_URL = "http://127.0.0.1:8000"
 HEALTH_URL = APP_URL + "/health"
+GITHUB_REPO = "DevelopRB/Copy-Paste-app"
+TH32CS_SNAPPROCESS = 0x00000002
+PROCESS_TERMINATE = 0x0001
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
 
 
 def install_dir() -> Path:
@@ -32,6 +52,19 @@ def _hidden_window() -> int:
     return subprocess.CREATE_NO_WINDOW
 
 
+def bundled_version() -> str:
+    candidates = []
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(sys._MEIPASS) / "VERSION")
+    candidates.append(Path(__file__).resolve().parents[1] / "VERSION")
+    for candidate in candidates:
+        if candidate.is_file():
+            text = candidate.read_text(encoding="utf-8").strip()
+            if text:
+                return text.lstrip("vV")
+    return ""
+
+
 def payload_zip() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         bundled = Path(sys._MEIPASS) / "payload.zip"
@@ -40,7 +73,28 @@ def payload_zip() -> Path:
     beside = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent / "payload.zip"
     if beside.is_file():
         return beside
-    raise FileNotFoundError("The installer payload is missing.")
+    downloaded = data_dir() / "FileTrack-payload.zip"
+    download_payload(downloaded)
+    return downloaded
+
+
+def payload_url() -> str:
+    version = bundled_version()
+    if not version:
+        raise FileNotFoundError("The installer payload is missing.")
+    return f"https://github.com/{GITHUB_REPO}/releases/download/v{version}/FileTrack-payload.zip"
+
+
+def download_payload(target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    request = urllib.request.Request(payload_url(), headers={"User-Agent": "FileTrack"})
+    with urllib.request.urlopen(request, timeout=180) as response:
+        final = str(response.geturl())
+        if "github.com" not in final and "githubusercontent.com" not in final:
+            raise RuntimeError("The update download left GitHub.")
+        target.write_bytes(response.read())
+    if not target.is_file() or target.stat().st_size < 1024:
+        raise RuntimeError("The downloaded update payload is incomplete.")
 
 
 def log(message: str) -> None:
@@ -52,15 +106,61 @@ def log(message: str) -> None:
         handle.write(f"{stamp} {message}\n")
 
 
-def _running(name: str) -> bool:
-    result = subprocess.run(
-        ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
-        capture_output=True,
-        text=True,
-        check=False,
-        creationflags=_hidden_window(),
-    )
-    return name.lower() in (result.stdout or "").lower()
+def relaunch_outside_parent() -> bool:
+    """Start a copy that is not a child of File Tracking. The running app kills its own children."""
+    if "--continued" in sys.argv or os.name != "nt":
+        return False
+    command = subprocess.list2cmdline([sys.executable, "--continued", *[arg for arg in sys.argv[1:] if arg != "--continued"]])
+    try:
+        import pythoncom
+        import win32com.client
+
+        pythoncom.CoInitialize()
+        service = win32com.client.GetObject(r"winmgmts:\\.\root\cimv2")
+        process = service.Get("Win32_Process")
+        params = process.Methods_("Create").InParameters.SpawnInstance_()
+        params.CommandLine = command
+        created = process.ExecMethod_("Create", params)
+        result = int(created.ReturnValue)
+        if result != 0:
+            raise RuntimeError(f"Windows could not restart the installer ({result}).")
+        log("Setup relaunched outside the running app")
+        return True
+    except Exception as exc:
+        log(f"Independent relaunch failed: {exc}")
+        return False
+
+
+def _filetrack_pids() -> list[int]:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snapshot == wintypes.HANDLE(-1).value:
+        return []
+    entry = PROCESSENTRY32W()
+    entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+    pids: list[int] = []
+    try:
+        if not kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            return []
+        while True:
+            if entry.szExeFile.lower() == "filetrack.exe":
+                pids.append(int(entry.th32ProcessID))
+            if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                break
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return pids
+
+
+def _terminate(pid: int) -> None:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
+    if not handle:
+        return
+    try:
+        kernel32.TerminateProcess(handle, 1)
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _unlocked(path: Path) -> bool:
@@ -75,20 +175,18 @@ def _unlocked(path: Path) -> bool:
 
 def stop_running_app(timeout: float = 25.0) -> None:
     """Close the dashboard and the NAS monitor so program files can be replaced."""
-    if _running("FileTrack.exe"):
+    pids = _filetrack_pids()
+    if pids:
         log("Stopping FileTrack.exe before replacing program files")
-        subprocess.run(
-            ["taskkill", "/IM", "FileTrack.exe", "/T", "/F"],
-            capture_output=True,
-            text=True,
-            check=False,
-            creationflags=_hidden_window(),
-        )
+        for pid in pids:
+            _terminate(pid)
     deadline = time.time() + timeout
     exe = install_dir() / "FileTrack.exe"
     while time.time() < deadline:
-        if not _running("FileTrack.exe") and _unlocked(exe):
+        if not _filetrack_pids() and _unlocked(exe):
             return
+        for pid in _filetrack_pids():
+            _terminate(pid)
         time.sleep(0.3)
     raise RuntimeError("File Tracking is still running. Close it from the tray icon and run the setup again.")
 
@@ -96,9 +194,6 @@ def stop_running_app(timeout: float = 25.0) -> None:
 def extract(target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     staging = target.parent / "FileTrack-staging"
-    if staging.exists():
-        shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True, exist_ok=True)
     last_error: Exception | None = None
     for _attempt in range(8):
         if staging.exists():
@@ -231,6 +326,8 @@ def install_and_start() -> None:
 def main() -> None:
     silent = "--silent" in sys.argv
     try:
+        if relaunch_outside_parent():
+            return
         install_and_start()
     except Exception as exc:
         log(f"{type(exc).__name__}: {exc}")

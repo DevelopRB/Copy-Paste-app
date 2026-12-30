@@ -5,6 +5,7 @@ import { useAuth } from "../hooks/useAuth";
 import { api, formatStamp } from "../services/api";
 import type { AuditRow, User } from "../types";
 import type { UpdateInfo } from "../components/UpdateBanner";
+import { UpdateDialog } from "../components/UpdateDialog";
 
 export function SettingsPage() {
   const { user, refresh } = useAuth();
@@ -19,7 +20,7 @@ export function SettingsPage() {
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<"admin" | "operator">("operator");
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
-  const [updateMessage, setUpdateMessage] = useState("");
+  const [updateOpen, setUpdateOpen] = useState(false);
 
   useEffect(() => {
     api<UpdateInfo>("/api/updates")
@@ -87,30 +88,26 @@ export function SettingsPage() {
         <h2 className="font-semibold">Application updates</h2>
         <p className="text-sm text-slate-700">
           Installed version {update?.current_version || "…"}.
-          {update?.update_available
-            ? ` Version ${update.latest_version} is ready on GitHub.`
-            : " This is the latest release GitHub reported."}
+          {update?.error
+            ? ""
+            : update?.update_available
+              ? ` Version ${update.latest_version} is ready on GitHub.`
+              : " No newer release is available."}
         </p>
         {update?.error && <p className="text-sm text-rose-700">{update.error}</p>}
-        {user?.role === "admin" && update?.update_available && (
-          <button
-            className="btn-primary"
-            onClick={async () => {
-              setUpdateMessage("");
-              try {
-                const result = await api<{ message: string; download_url?: string }>("/api/updates/install", { method: "POST" });
-                setUpdateMessage(result.message);
-                if (result.download_url) window.open(result.download_url, "_blank", "noopener,noreferrer");
-              } catch (err) {
-                setUpdateMessage(err instanceof Error ? err.message : "The update could not be started.");
-              }
-            }}
-          >
-            Install update
-          </button>
-        )}
-        {updateMessage && <p className="text-sm text-slate-700">{updateMessage}</p>}
+        <button className="btn-primary" onClick={() => setUpdateOpen(true)}>
+          Check for updates
+        </button>
       </section>
+      <UpdateDialog
+        open={updateOpen}
+        onClose={() => {
+          setUpdateOpen(false);
+          api<UpdateInfo>("/api/updates")
+            .then(setUpdate)
+            .catch(() => setUpdate(null));
+        }}
+      />
       <section className="card mb-4 max-w-xl p-4">
         <h2 className="mb-3 font-semibold">How a dispute is answered</h2>
         <ul className="list-disc space-y-2 pl-5 text-sm text-slate-700">

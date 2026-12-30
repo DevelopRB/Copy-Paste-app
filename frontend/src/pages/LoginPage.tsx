@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { PasswordField } from "../components/PasswordField";
 import { useAuth } from "../hooks/useAuth";
@@ -9,6 +9,14 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState("");
+
+  useEffect(() => {
+    fetch("/health")
+      .then((response) => response.json())
+      .then((body: { version?: string }) => setVersion(body.version || ""))
+      .catch(() => setVersion(""));
+  }, []);
 
   if (user) return <Navigate to="/" replace />;
 
@@ -53,6 +61,7 @@ export function LoginPage() {
           <button className="btn-primary w-full" disabled={busy}>
             {busy ? "Signing in…" : "Sign in"}
           </button>
+          <p className="mt-4 text-center text-xs text-slate-500">Version {version || "…"}</p>
         </form>
       </section>
     </div>

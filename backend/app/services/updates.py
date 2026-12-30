@@ -94,18 +94,8 @@ def launch_installer(path: Path) -> None:
         creation = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     subprocess.Popen([str(path), "--silent"], close_fds=True, creationflags=creation)
     if os.environ.get("FILETRACK_PACKAGED") == "1":
-        threading.Timer(1.5, _stop_for_update).start()
-
-
-def _stop_for_update() -> None:
-    subprocess.run(
-        ["taskkill", "/IM", "FileTrack.exe", "/T", "/F"],
-        capture_output=True,
-        text=True,
-        check=False,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
-    os._exit(0)
+        # Leave the installer alive. It closes File Tracking after it has started.
+        threading.Timer(8.0, lambda: os._exit(0)).start()
 
 
 def _setup_asset(assets: list) -> str:
